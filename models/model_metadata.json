@@ -1,0 +1,33 @@
+{
+  "best_model": "Random_Forest",
+  "features": [
+    "Open",
+    "High",
+    "Low",
+    "Close",
+    "Return_1d",
+    "Daily_Range",
+    "Close_Open_Ratio",
+    "Close_Lag_1",
+    "Return_Lag_1",
+    "Close_Lag_2",
+    "Return_Lag_2",
+    "Close_Lag_3",
+    "Return_Lag_3",
+    "Close_Lag_5",
+    "Return_Lag_5",
+    "Close_Lag_10",
+    "Return_Lag_10",
+    "Close_Roll_Mean_3",
+    "Close_Roll_Std_3",
+    "Close_Roll_Mean_5",
+    "Close_Roll_Std_5",
+    "Close_Roll_Mean_10",
+    "Close_Roll_Std_10"
+  ],
+  "target": "next available trading row Close",
+  "training_rows": 138,
+  "testing_rows": 35,
+  "data_start": "2005-07-01",
+  "data_end": "2020-11-01"
+}

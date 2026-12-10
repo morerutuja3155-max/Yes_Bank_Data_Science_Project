@@ -1,0 +1,174 @@
+from pathlib import Path
+import sys
+
+import joblib
+import pandas as pd
+import streamlit as st
+
+ROOT = Path(__file__).resolve().parent
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from data_utils import load_stock_data  # Uses the same cleaning rules as training
+
+DATA_PATH = ROOT / "data" / "yes_bank_stock.csv"
+MODEL_PATH = ROOT / "models" / "best_model.joblib"
+METRICS_PATH = ROOT / "outputs" / "model_metrics.csv"
+PREDICTIONS_PATH = ROOT / "outputs" / "test_predictions.csv"
+
+
+def make_latest_feature_row(df, feature_names):
+    """Create the latest feature row using the same formulas as src/data_utils.py."""
+    out = df.copy()
+    out["Return_1d"] = out["Close"].pct_change()
+    out["Daily_Range"] = (out["High"] - out["Low"]) / out["Close"]
+    out["Close_Open_Ratio"] = out["Close"] / out["Open"]
+
+    for lag in (1, 2, 3, 5, 10):
+        out[f"Close_Lag_{lag}"] = out["Close"].shift(lag)
+        out[f"Return_Lag_{lag}"] = out["Return_1d"].shift(lag)
+
+    for window in (3, 5, 10):
+        out[f"Close_Roll_Mean_{window}"] = out["Close"].rolling(window).mean()
+        out[f"Close_Roll_Std_{window}"] = out["Close"].rolling(window).std()
+
+    missing = [name for name in feature_names if name not in out.columns]
+    if missing:
+        raise ValueError(f"Feature calculation did not create: {missing}")
+
+    latest = out.iloc[[-1]][feature_names].copy()
+    if latest.isna().any().any():
+        bad = latest.columns[latest.isna().any()].tolist()
+        raise ValueError(
+            "Not enough clean history to calculate all model features. "
+            f"Missing values in: {bad}"
+        )
+    return latest
+
+
+st.set_page_config(
+    page_title="Yes Bank Data Science Dashboard",
+    page_icon="📈",
+    layout="wide",
+)
+
+st.title("Yes Bank – Data Science & Next Close Estimator")
+st.caption(
+    "Educational machine-learning project. Predictions are estimates, not "
+    "financial advice or guaranteed future prices."
+)
+
+if not DATA_PATH.exists():
+    st.error(
+        "Dataset not found. Place your original OHLC CSV at "
+        "`data/yes_bank_stock.csv` (columns: Date, Open, High, Low, Close)."
+    )
+    st.stop()
+
+try:
+    stock = load_stock_data(DATA_PATH)
+except Exception as exc:
+    st.error(f"Could not read the dataset: {exc}")
+    st.stop()
+
+# Sidebar: dataset overview
+st.sidebar.header("Dataset")
+st.sidebar.write(f"Clean rows: **{len(stock)}**")
+st.sidebar.write(
+    f"Date range: **{stock['Date'].min().date()}** to "
+    f"**{stock['Date'].max().date()}**"
+)
+st.sidebar.write("Source: data/yes_bank_stock.csv")
+
+# Historical data and summary
+latest = stock.iloc[-1]
+previous = stock.iloc[-2] if len(stock) > 1 else latest
+change = float(latest["Close"] - previous["Close"])
+
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("Latest recorded close", f"{latest['Close']:,.2f}")
+c2.metric("Latest open", f"{latest['Open']:,.2f}")
+c3.metric("Latest high", f"{latest['High']:,.2f}")
+c4.metric("Latest low", f"{latest['Low']:,.2f}", delta=f"{change:+.2f} vs prior row")
+
+st.subheader("Historical closing-price trend")
+chart_data = stock.set_index("Date")[["Close"]]
+st.line_chart(chart_data, y="Close", use_container_width=True)
+
+left, right = st.columns(2)
+with left:
+    st.subheader("Recent OHLC records")
+    st.dataframe(stock.tail(10), use_container_width=True, hide_index=True)
+
+with right:
+    st.subheader("Daily return distribution")
+    returns = stock["Close"].pct_change().dropna()
+    if not returns.empty:
+        st.bar_chart(returns.reset_index(drop=True), use_container_width=True)
+    else:
+        st.info("Not enough rows to display returns.")
+
+st.divider()
+st.header("Next available observation estimate")
+
+if not MODEL_PATH.exists():
+    st.warning(
+        "Trained model not found. From the project root, activate your virtual "
+        "environment and run `python src/train.py`, then refresh this page."
+    )
+    st.stop()
+
+try:
+    bundle = joblib.load(MODEL_PATH)
+    model = bundle["model"]
+    feature_names = bundle["features"]
+    latest_features = make_latest_feature_row(stock, feature_names)
+    estimate = float(model.predict(latest_features)[0])
+
+    p1, p2 = st.columns([1, 2])
+    with p1:
+        st.metric("Estimated next available close", f"{estimate:,.4f}")
+        st.caption(f"Based on the latest recorded row: {latest['Date'].date()}")
+    with p2:
+        st.info(
+            "The model was trained to estimate the Close value in the next "
+            "available row of this dataset. If the CSV contains monthly records, "
+            "this is the next available monthly observation—not the next trading day."
+        )
+
+    with st.expander("View calculated model input features"):
+        st.dataframe(latest_features, use_container_width=True)
+
+except Exception as exc:
+    st.error(f"Prediction could not be generated: {exc}")
+
+# Model evaluation results generated by src/train.py
+st.divider()
+st.header("Model evaluation")
+
+if METRICS_PATH.exists():
+    metrics = pd.read_csv(METRICS_PATH)
+    st.subheader("Model comparison (chronological test set)")
+    st.dataframe(metrics.round(4), use_container_width=True, hide_index=True)
+    if {"Model", "RMSE"}.issubset(metrics.columns):
+        st.bar_chart(metrics.set_index("Model")[["RMSE"]])
+else:
+    st.info("Run `python src/train.py` to generate model_metrics.csv.")
+
+if PREDICTIONS_PATH.exists():
+    predictions = pd.read_csv(PREDICTIONS_PATH)
+    required = {"Actual_Next_Close", "Predicted_Next_Close"}
+    if required.issubset(predictions.columns):
+        st.subheader("Actual vs predicted values on the test set")
+        plot_df = predictions[list(required)].reset_index(drop=True)
+        st.line_chart(plot_df, use_container_width=True)
+        with st.expander("View test predictions"):
+            st.dataframe(predictions, use_container_width=True, hide_index=True)
+else:
+    st.info("Run `python src/train.py` to generate test_predictions.csv.")
+
+st.caption(
+    "For reproducibility, keep the dataset, feature-generation code, and trained "
+    "model from the same project version."
+)
